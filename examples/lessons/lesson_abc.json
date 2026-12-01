@@ -1,0 +1,9 @@
+{
+  "schema": "fwstack/lesson/v1",
+  "name": "lesson-abc",
+  "entry": "hi_isr",
+  "decision": {"function": "hi_capture", "pc": 0},
+  "conditions": ["A", "B", "C"],
+  "expression": "(A and B) or C",
+  "inputs": ["000", "001", "010", "011", "100", "101", "110", "111"]
+}

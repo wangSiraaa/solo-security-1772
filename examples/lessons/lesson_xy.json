@@ -1,0 +1,9 @@
+{
+  "schema": "fwstack/lesson/v1",
+  "name": "lesson-xy",
+  "entry": "hi_isr",
+  "decision": {"function": "hi_capture", "pc": 0},
+  "conditions": ["X", "Y"],
+  "expression": "X and Y",
+  "inputs": ["00", "01", "10", "11"]
+}

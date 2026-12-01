@@ -1,0 +1,39 @@
+{
+  "schema": "fwstack/bag/v1",
+  "bag_id": "d",
+  "lesson": {
+    "name": "lesson-xy",
+    "fingerprint": "25341efabb04595a"
+  },
+  "config": {
+    "program_fingerprint": "60ccd5d6d89a4928",
+    "board_fingerprint": "38b9cb29b2e89216",
+    "stack_model": "shared",
+    "mode": "SAMPLE"
+  },
+  "scripted_inputs": [
+    {
+      "event_seq": 0,
+      "level": "high",
+      "at": 1200,
+      "input": "11"
+    }
+  ],
+  "observations": [
+    {
+      "uid": "6cff4021e19ed8e9#0",
+      "event_seq": 0,
+      "location": {
+        "entry": "hi_isr",
+        "function": "hi_capture",
+        "pc": 0
+      },
+      "values": {
+        "X": true,
+        "Y": true
+      },
+      "result": true
+    }
+  ],
+  "seal": "0004d90e4550b788dc7feeae7635b67b3973d220a0571d8c850e3de1e3fdced2"
+}

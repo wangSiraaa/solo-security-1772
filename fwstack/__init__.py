@@ -2,6 +2,7 @@
 from .analyzer import analyze
 from .deliver import build_config, load_config, save_config, verify_fingerprints
 from .interpreter import ReplayError, replay
+from .lesson import Lesson, audit_commission, build_bag, load_lesson, verify_bag
 from .parser import parse_board_file, parse_program_file
 
 __all__ = [
@@ -14,4 +15,9 @@ __all__ = [
     "ReplayError",
     "parse_board_file",
     "parse_program_file",
+    "Lesson",
+    "load_lesson",
+    "build_bag",
+    "verify_bag",
+    "audit_commission",
 ]

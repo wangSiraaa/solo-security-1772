@@ -3,13 +3,20 @@
 VM 逐语句步进，仅在开放中断点（call 边界、irq on、region 入口）派发挂起
 事件；调用者帧原样保留在栈上，中断返回后按帧上记录的屏蔽掩码恢复现场，
 因此高打断低的嵌套返回可被真实观测。work 是函数体末尾的隐式计时语句。
+
+可随 replay 传入一份教案（fwstack.lesson.Lesson）：解释器只在实际执行到
+教案登记的判定位时出观测条，写明该次配置、位置、各输入条件的布尔值与
+实际分支结果；输入脚本随中断事件提交，脚本排过但没执行到该处的中断
+没有此票。不传教案时行为与旧课回放完全一致。
 """
 from __future__ import annotations
 
 import os
+import secrets
 from dataclasses import dataclass, field
 
 from .deliver import verify_fingerprints
+from .lesson import Lesson, LessonError, validate_lesson_against_program
 from .model import HIGH, LOW, LEVELS, Function, Program
 from .parser import parse_board_file, parse_program_file
 
@@ -59,6 +66,7 @@ class ReplayResult:
     finished_at: int
     records: list[EventRecord]
     violations: list[str] = field(default_factory=list)
+    observations: list[dict] = field(default_factory=list)   # 有教案时才出观测条
 
 
 def _load_sources(cfg: dict, base_dir: str):
@@ -74,12 +82,15 @@ def _load_sources(cfg: dict, base_dir: str):
 
 class _VM:
     def __init__(self, prog: Program, board, cfg: dict, mode: str,
-                 events: list[Event]):
+                 events: list[Event], lesson: Lesson | None = None,
+                 inputs: dict[int, dict[str, bool]] | None = None):
         self.prog = prog
         self.board = board
         self.cfg = cfg
         self.mode = mode
         self.model = cfg["stack_model"]
+        self.lesson = lesson
+        self.inputs = inputs or {}                   # 事件 seq -> 输入脚本取值表
         self.events = sorted(events, key=lambda e: (e.at, -_PRIORITY[e.level]))
         self.t = 0
         self.ctx = "fg"                                    # fg / low / high
@@ -90,6 +101,15 @@ class _VM:
         self.peak = 0
         self.overflow = False
         self.capacity = sum(r["size"] for r in cfg["memory_layout"])
+        # 观测：各上下文的入口函数与在办事件，观测条按运行编号签发
+        self._root_entry = {
+            "fg": cfg["modes"][mode],
+            HIGH: prog.isrs[HIGH].handler,
+            LOW: prog.isrs[LOW].handler,
+        }
+        self._serving: dict[str, Event | None] = {"fg": None, HIGH: None, LOW: None}
+        self.run_nonce = secrets.token_hex(8)
+        self.observations: list[dict] = []
 
     # -- 栈记账 --------------------------------------------------------------
     def _depth(self) -> int:
@@ -151,6 +171,7 @@ class _VM:
         rec.latency = self.t - ev.at
         self.ctx = level
         self._active_events.append(ev.seq)
+        self._serving[level] = ev
         fn = self.prog.functions[self.prog.isrs[level].handler]
         self._push_frame(fn)                       # 处理函数从全关状态起步
 
@@ -160,10 +181,33 @@ class _VM:
         rec.finished = self.t
         rec.response = self.t - rec.arrival
         rec.state = "served"
+        self._serving[level] = None
         # 处理函数帧已在 _run 退出时弹出；防御式清空残留
         self.stacks[level].clear()
         self.ctx = LOW if self.stacks[LOW] else "fg"
         self._charge()
+
+    # -- 观测 ---------------------------------------------------------------
+    def _maybe_observe(self, frame: Frame, pc: int) -> None:
+        """只在实际执行到教案登记的判定位时出观测条。"""
+        lesson = self.lesson
+        if lesson is None:
+            return
+        if frame.func.name != lesson.decision_function or pc != lesson.decision_pc:
+            return
+        if self._root_entry[self.ctx] != lesson.entry:
+            return                              # 不是登记的那个处理入口
+        ev = self._serving[self.ctx]
+        if ev is None or ev.seq not in self.inputs:
+            return                              # 该中断没有排输入脚本
+        values = self.inputs[ev.seq]
+        self.observations.append({
+            "uid": f"{self.run_nonce}#{len(self.observations)}",
+            "event_seq": ev.seq,
+            "location": lesson.location(),
+            "values": values,
+            "result": lesson.evaluate(values),  # 实际分支结果
+        })
 
     # -- 执行 ---------------------------------------------------------------
     def _eligible(self, fn: Function) -> bool:
@@ -183,6 +227,7 @@ class _VM:
                     return
                 continue
             st = frame.stmts[frame.pc]
+            self._maybe_observe(frame, frame.pc)   # 判定位：执行到才出观测条
             frame.pc += 1
             kind = st[0]
             if kind == "work":
@@ -269,6 +314,7 @@ class _VM:
             finished_at=self.t,
             records=sorted(self.records.values(), key=lambda r: r.seq),
             violations=violations,
+            observations=self.observations,
         )
 
     def _violations(self) -> list[str]:
@@ -288,11 +334,16 @@ class _VM:
 
 
 def replay(cfg: dict, event_list: list[dict], mode: str | None = None,
-           base_dir: str = ".") -> ReplayResult:
+           base_dir: str = ".", lesson: Lesson | None = None) -> ReplayResult:
     prog, board = _load_sources(cfg, base_dir)
     mode = mode or next(iter(cfg["modes"]))
     if mode not in cfg["modes"]:
         raise ReplayError(f"配置中没有模式 {mode!r}，可选 {sorted(cfg['modes'])}")
+    inputs: dict[int, dict[str, bool]] = {}
+    if lesson is not None:
+        problems = validate_lesson_against_program(lesson, prog)
+        if problems:
+            raise ReplayError("教案无法在本程序上执行：" + "；".join(problems))
     events = [Event(at=int(e["at"]), level=e["level"], seq=i)
               for i, e in enumerate(event_list)]
     for ev in events:
@@ -302,6 +353,14 @@ def replay(cfg: dict, event_list: list[dict], mode: str | None = None,
             raise ReplayError(
                 f"事件 #{ev.seq} 到达 {ev.at}us 超出采样周期 [0,{board.sample_period})"
             )
+    if lesson is not None:
+        for i, e in enumerate(event_list):
+            if "input" not in e:
+                continue                    # 没排输入脚本的中断不出观测条
+            try:
+                inputs[i] = lesson.parse_input(e["input"])
+            except LessonError as exc:
+                raise ReplayError(f"事件 #{i} 的输入脚本不合法：{exc}") from None
     for lvl in LEVELS:
         n = sum(1 for e in events if e.level == lvl)
         bound = cfg["guarantees"]["arrivals_per_period"][lvl]
@@ -309,4 +368,4 @@ def replay(cfg: dict, event_list: list[dict], mode: str | None = None,
             raise ReplayError(
                 f"{lvl} 事件 {n} 个超过交付承诺的每周期 {bound} 个；该事件列不在保证范围内"
             )
-    return _VM(prog, board, cfg, mode, events).run()
+    return _VM(prog, board, cfg, mode, events, lesson=lesson, inputs=inputs).run()

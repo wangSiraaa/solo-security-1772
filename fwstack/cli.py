@@ -1,13 +1,22 @@
-"""命令行入口：analyze / deliver / replay / check，全程离线。"""
+"""命令行入口：analyze / deliver / replay / check / audit，全程离线。"""
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 
 from .analyzer import analyze
 from .deliver import build_config, load_config, save_config, verify_fingerprints
 from .interpreter import ReplayError, replay
+from .lesson import (
+    LessonError,
+    audit_commission,
+    build_bag,
+    load_bag_dir,
+    load_lesson,
+    save_bag,
+)
 from .model import ISOLATED, SHARED
 from .parser import parse_board_file, parse_program_file
 
@@ -96,9 +105,16 @@ def _cmd_replay(args) -> int:
     cfg = load_config(args.config)
     with open(args.events, "r", encoding="utf-8") as fh:
         event_list = json.load(fh)
+    lesson = None
+    if args.lesson:
+        try:
+            lesson = load_lesson(args.lesson)
+        except (LessonError, OSError, json.JSONDecodeError) as exc:
+            print(f"教案不合法: {exc}", file=sys.stderr)
+            return 3
     try:
         result = replay(cfg, event_list, mode=args.mode,
-                        base_dir=args.base_dir)
+                        base_dir=args.base_dir, lesson=lesson)
     except ReplayError as exc:
         print(f"回放被拒绝: {exc}", file=sys.stderr)
         return 3
@@ -113,12 +129,37 @@ def _cmd_replay(args) -> int:
               f"[{rec.state}]")
     print(f"实测栈峰值 {result.peak_bytes}B / 配置容量 {result.capacity_bytes}B；"
           f"回放历时 {result.finished_at}us")
+    if lesson is not None:
+        if result.observations:
+            print(f"判定位 {lesson.decision_function}:{lesson.decision_pc}"
+                  f"（入口 {lesson.entry}）观测条 {len(result.observations)} 张：")
+            for obs in result.observations:
+                vals = " ".join(f"{k}={int(v)}" for k, v in obs["values"].items())
+                print(f"  {obs['uid']}  事件#{obs['event_seq']}  {vals} "
+                      f"-> 实际分支结果 {int(obs['result'])}")
+        else:
+            print("本次运行没有执行到判定位，不出观测条"
+                  "（输入脚本排过但未到该处的中断没有此票）。")
     if result.violations:
         print("回放违约：")
         for v in result.violations:
             print(f"  ✗ {v}")
     else:
         print("回放全部满足交付配置中的保证。")
+    if args.bag_out:
+        if lesson is None:
+            print("装袋需要 --lesson（不设判据的回放不出实录袋）", file=sys.stderr)
+            return 3
+        bag_id = args.bag_id or os.path.splitext(os.path.basename(args.bag_out))[0]
+        scripted = [
+            {"event_seq": i, "level": e["level"], "at": e["at"], "input": e["input"]}
+            for i, e in enumerate(event_list) if "input" in e
+        ]
+        bag = build_bag(bag_id, lesson, cfg, result.mode, scripted,
+                        result.observations)
+        save_bag(bag, args.bag_out)
+        print(f"已装袋 {bag_id}（{len(result.observations)} 张观测条，"
+              f"封缄 {bag['seal'][:12]}…）-> {args.bag_out}")
     if args.json_out:
         data = {
             "ok": result.ok,
@@ -128,6 +169,8 @@ def _cmd_replay(args) -> int:
             "records": [rec.__dict__ for rec in result.records],
             "violations": result.violations,
         }
+        if lesson is not None:
+            data["observations"] = result.observations
         with open(args.json_out, "w", encoding="utf-8") as fh:
             json.dump(data, fh, ensure_ascii=False, indent=2)
     return 0 if result.ok else 2
@@ -142,6 +185,52 @@ def _cmd_check(args) -> int:
         return 2
     print("✓ 程序与板卡指纹均与交付配置一致，峰值/响应保证仍然有效，可回放。")
     return 0
+
+
+def _cmd_audit(args) -> int:
+    """返检室：验收实录袋，按委托配交接单；凑不齐不拆任何袋。"""
+    with open(args.commission, "r", encoding="utf-8") as fh:
+        commission = json.load(fh)
+    bags = load_bag_dir(args.bag_dir)
+    try:
+        report = audit_commission(bags, commission)
+    except LessonError as exc:
+        print(f"委托不合法: {exc}", file=sys.stderr)
+        return 3
+    print(f"委托课程 {report.lesson}，须出证条件：{'、'.join(report.conditions)}")
+    print("-" * 72)
+    if report.accepted_bags:
+        print(f"验收可用袋（封缄完好、含观测）：{'、'.join(report.accepted_bags)}")
+    if report.empty_bags:
+        print(f"已到件但无观测（未执行到判定位）：{'、'.join(report.empty_bags)}")
+    if report.set_aside:
+        print(f"已交给别的柜、本委托不可用：{'、'.join(report.set_aside)}")
+    for source, reason in report.rejected:
+        print(f"拒收 {source}：{reason}")
+    print("-" * 72)
+    if report.ok:
+        print("交接单（按委托条件次序，字典序第一套不共用袋配对）：")
+        for item in report.sheet:
+            c = item["condition"]
+            o1, o2 = item["observations"]
+            held = " ".join(f"{k}={int(v)}" for k, v in item["held"].items())
+            print(f"  条件 {c}：交袋 {item['bags'][0]}、{item['bags'][1]} 给该岗拆封")
+            print(f"    观察 {o1['uid']}（袋 {o1['bag']}）与 {o2['uid']}（袋 {o2['bag']}）："
+                  f"其余条件同（{held or '无'}），{c} "
+                  f"{int(item['flipped'][c][0])}->{int(item['flipped'][c][1])}，"
+                  f"实际结果 {int(item['results'][0])}->{int(item['results'][1])}")
+        rc = 0
+    else:
+        print("凑不齐整套不共用袋的配对，未拆任何袋：")
+        for reason in report.reasons:
+            print(f"  ✗ {reason}")
+        rc = 2
+    if args.sheet_out:
+        with open(args.sheet_out, "w", encoding="utf-8") as fh:
+            json.dump(report.to_dict(), fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+        print(f"配单结果已写入 {args.sheet_out}")
+    return rc
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -170,12 +259,23 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--mode")
     p.add_argument("--base-dir", default=".")
     p.add_argument("--json-out")
+    p.add_argument("--lesson", help="教案 JSON：登记判定位、条件名与布尔条件式；"
+                                    "只有实际执行到判定位才出观测条")
+    p.add_argument("--bag-id", help="实录袋编号（缺省取 --bag-out 文件名主干）")
+    p.add_argument("--bag-out", help="把本次运行的观测装袋封缄写到该路径")
     p.set_defaults(func=_cmd_replay)
 
     p = sub.add_parser("check", help="校验交付配置的源文件指纹是否仍有效")
     p.add_argument("config")
     p.add_argument("--base-dir", default=".")
     p.set_defaults(func=_cmd_check)
+
+    p = sub.add_parser("audit", help="返检室：验收实录袋，按委托配交接单")
+    p.add_argument("--bag-dir", required=True, help="返检室收到的实录袋目录")
+    p.add_argument("--commission", required=True,
+                   help="委托 JSON：须出证的条件名（有序）与已交给别的柜的袋号")
+    p.add_argument("--sheet-out", help="把配单结果（交接单或失败原因）写成 JSON")
+    p.set_defaults(func=_cmd_audit)
 
     args = parser.parse_args(argv)
     return args.func(args)

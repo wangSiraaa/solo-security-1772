@@ -1,0 +1,40 @@
+{
+  "schema": "fwstack/bag/v1",
+  "bag_id": "q",
+  "lesson": {
+    "name": "lesson-abc",
+    "fingerprint": "f6d68af8e6a9f8a6"
+  },
+  "config": {
+    "program_fingerprint": "60ccd5d6d89a4928",
+    "board_fingerprint": "38b9cb29b2e89216",
+    "stack_model": "shared",
+    "mode": "SAMPLE"
+  },
+  "scripted_inputs": [
+    {
+      "event_seq": 0,
+      "level": "high",
+      "at": 1000,
+      "input": "010"
+    }
+  ],
+  "observations": [
+    {
+      "uid": "6722cf7eababf53b#0",
+      "event_seq": 0,
+      "location": {
+        "entry": "hi_isr",
+        "function": "hi_capture",
+        "pc": 0
+      },
+      "values": {
+        "A": false,
+        "B": true,
+        "C": false
+      },
+      "result": false
+    }
+  ],
+  "seal": "7ad347dac6ddecce7d1def2cb64fb80849d73997e9d540e115d14aea53edd1fb"
+}

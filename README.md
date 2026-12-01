@@ -37,16 +37,49 @@
 
 静态峰值是**安全上界**；本地回放给出某条具体事件列的实测峰值，实测永远不超过上界。
 
+## 放行判据审计（教案 / 实录袋 / 返检室配单）
+
+在既有配置与解释器之上可试办判据审计，三块新能力互不改写旧行为：
+
+- **教案**（`fwstack/lesson/v1` JSON）：给某一处理入口登记判定位
+  （`function`+`pc`）、条件名、布尔条件式（`and/or/not/括号`）与测试输入白名单。
+  教案是独立文件，不改程序源文件，既有交付配置的指纹不受影响。
+- **观测条**：`replay --lesson 教案` 时，解释器只在**实际执行到判定位**才出条，
+  写明该次配置（程序/板卡指纹、栈接法、模式）、位置、各输入条件本次的布尔值与
+  实际分支结果。输入脚本随中断事件提交（事件 JSON 加 `"input": "11"`）；
+  脚本排过但没执行到该处的中断没有此票。不设判据的装板与旧课回放照办。
+- **实录袋与配单**：`replay --bag-out` 把一次运行的观测装袋封缄（sha256）。
+  `audit` 子命令扮演返检室：只验收确实收到且封缄完好的袋（电子拷贝不算新物证），
+  按委托（须出证的条件名 + 已交给别的柜的袋号）为每个条件找对照——同一位置和
+  配置、其余条件全同、该位与实际结果都相反、分属两袋的两次观察。整套委托取
+  **不共用袋**、按委托条件次序**字典序第一**的配对开交接单；凑不齐就不拆任何袋，
+  交待各条件单独的对照与不能同时交的原因，委托保留。
+
+```bash
+# 跑一次教案并装袋（判定位在 hi_capture，输入 11 随高级中断提交）
+python3 -m fwstack.cli replay build/nano_sampler_shared.json events.json \
+    --mode SAMPLE --lesson examples/lessons/lesson_xy.json \
+    --bag-id a --bag-out build/bags/a.json
+
+# 返检室按委托配交接单（凑不齐退出码 2，不拆任何袋）
+python3 -m fwstack.cli audit --bag-dir build/bags --commission commission.json
+
+# 四幕审计演示（两条件课三幕 + 三条件课移柜重配）
+python3 examples/audit_demo.py
+```
+
 ## 目录
 
 ```
-fwstack/            库代码（model/parser/analyzer/deliver/interpreter/cli）
+fwstack/            库代码（model/parser/analyzer/deliver/interpreter/lesson/cli）
 examples/
   programs/         三份固件描述：基线 / 仅移动开放点的推迟版 / 宽区间版
   boards/           板卡描述：NANO、NANO_P（外设预留）、NANO_F（纯碎片）、MID（紧响应）
+  lessons/          两份教案：lesson_xy（X and Y）、lesson_abc（(A and B) or C）
   events_baseline.json  短事件列
   demo.py           三幕端到端演示
-tests/              17 个单元测试
+  audit_demo.py     放行判据审计四幕演示
+tests/              38 个单元测试
 ```
 
 ## 快速上手

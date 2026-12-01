@@ -1,0 +1,24 @@
+{
+  "schema": "fwstack/bag/v1",
+  "bag_id": "d",
+  "lesson": {
+    "name": "lesson-xy",
+    "fingerprint": "25341efabb04595a"
+  },
+  "config": {
+    "program_fingerprint": "60ccd5d6d89a4928",
+    "board_fingerprint": "38b9cb29b2e89216",
+    "stack_model": "shared",
+    "mode": "SAMPLE"
+  },
+  "scripted_inputs": [
+    {
+      "event_seq": 0,
+      "level": "low",
+      "at": 1000,
+      "input": "11"
+    }
+  ],
+  "observations": [],
+  "seal": "b85b27b943ef37eb89c77d4a080d02e8e1160ba39f89d0106fa4a4c5772f97e0"
+}
